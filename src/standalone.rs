@@ -1051,16 +1051,14 @@ impl View {
         let desktop = native::Desktop::current();
         let key = if !preview_only && session::interactive_desktop_unsupported() {
             "desktop_interactive_unsupported"
-        } else if !preview_only && matches!(desktop, Some(native::Desktop::Treeland)) {
-            "backend_treeland_in_progress"
         } else if interactive_gpu(&preset) {
             "backend_gpu_auto"
         } else if preview_only {
             "backend_portal"
         } else if is_plasma() {
             "backend_auto"
-        } else if is_gnome() {
-            "backend_gnome_auto"
+        } else if let Some(shell) = active_shell() {
+            shell.auto_label()
         } else if preset.layout == Layout::Fit && desktop.is_some() {
             "backend_native_auto"
         } else {
@@ -1140,8 +1138,8 @@ impl View {
         let app_id = if is_plasma() {
             let _ = kwin::discover().await;
             kwin::active_app_id(&conn).await
-        } else if is_gnome() {
-            gnome::active_app_id(&conn).await
+        } else if let Some(shell) = active_shell() {
+            gnome::active_app_id(&conn, shell).await
         } else {
             None
         }?;
@@ -1239,9 +1237,6 @@ impl View {
                 return native::magnify(backend, stop, preset.filter).await;
             }
         }
-        if !preview_only && matches!(desktop, Some(native::Desktop::Treeland)) {
-            return Err("treeland_interactive_unavailable".into());
-        }
         let hide_cursor_seconds = self.settings.borrow().hide_cursor_seconds();
         let needs_portal = preview_only || session::portal_desktop();
         if needs_portal && target == Target::Active && !interactive_gpu {
@@ -1286,20 +1281,21 @@ impl View {
             return Err("interactive_filter_unavailable".into());
         }
         if !needs_portal
-            && is_gnome()
+            && let Some(shell) = active_shell()
             && let Some(conn) = conn.as_ref()
         {
             let available = futures_util::select_biased! {
                 reason = stop => return Ok(reason.unwrap_or("application shutdown").into()),
-                supported = gnome::available(conn, preset.layout).fuse() => supported,
+                supported = gnome::available(conn, shell, preset.layout).fuse() => supported,
             }?;
             if available {
-                self.backend.set_subtitle(&self.t("backend_gnome"));
+                self.backend.set_subtitle(&self.t(shell.active_label()));
                 if target == Target::Choose {
                     self.window.set_visible(false);
                 }
                 return gnome::magnify(
                     conn,
+                    shell,
                     stop,
                     preset,
                     hide_cursor_seconds,
@@ -1312,7 +1308,7 @@ impl View {
         if target == Target::Active {
             return Err("active_window_backend".into());
         }
-        if !preview_only && (is_gnome() || matches!(desktop, Some(native::Desktop::Niri))) {
+        if !preview_only && (active_shell().is_some() || matches!(desktop, Some(native::Desktop::Niri))) {
             return Err("desktop_interactive_unsupported".into());
         }
         self.backend.set_subtitle(&self.t("backend_portal"));
@@ -1665,10 +1661,14 @@ impl View {
                     | "gnome_unavailable"
                     | "gnome_no_windows"
                     | "gnome_source_lost"
+                    | "gnome_upgrade"
+                    | "cinnamon_unavailable"
+                    | "cinnamon_no_windows"
+                    | "cinnamon_source_lost"
+                    | "cinnamon_upgrade"
                     | "native_backend_lost"
                     | "native_backend_busy"
                     | "desktop_interactive_unsupported"
-                    | "treeland_interactive_unavailable"
                     | "interactive_filter_unavailable"
                     | "interactive_gpu_backend"
                     | "render_gpu_missing"
@@ -1678,7 +1678,6 @@ impl View {
                     | "no_active_window"
                     | "active_window_preset"
                     | "active_window_backend"
-                    | "gnome_upgrade"
                     | "invalid_crop"
                     | "interactive_crop_unavailable" => error.as_str(),
                     _ => "magnify_failed",
@@ -1709,11 +1708,17 @@ fn interactive_gpu(preset: &Preset) -> bool {
     preset.presentation == Presentation::Fullscreen && preset.filter.uses_gpu()
 }
 
-fn is_gnome() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_default()
-        .split(':')
-        .any(|desktop| desktop.eq_ignore_ascii_case("GNOME"))
+fn active_shell() -> Option<gnome::Shell> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    for entry in desktop.split(':') {
+        if entry.eq_ignore_ascii_case("GNOME") {
+            return Some(gnome::Shell::Gnome);
+        }
+        if entry.eq_ignore_ascii_case("X-Cinnamon") || entry.eq_ignore_ascii_case("Cinnamon") {
+            return Some(gnome::Shell::Cinnamon);
+        }
+    }
+    None
 }
 
 fn is_plasma() -> bool {

@@ -17,10 +17,10 @@ PicaLens 在不同 Wayland 桌面上分为两种工作方式：
 | --- | --- | --- | --- |
 | **KDE Plasma 6（KWin）** | 支持（内置） | 线性、FSR 1、SGSR、CAS、Sharp-Bilinear、xBRZ、CRT、Anime4K | 安装包自动匹配 KWin 6.3.6 / 6.7.5；支持快捷键直放大活动窗口 · [Plasma 指南](docs/kwin-experiment.md) |
 | **GNOME 51** | 支持（内置扩展） | 线性 | 启用随包安装的扩展即可交互操作原生 Wayland 窗口；XWayland 需可选组件 · [见下方说明](#gnome) |
+| **Cinnamon 6.8（Linux Mint 27）** | 支持（内置扩展，待实机验收） | 线性 | 需进入 Cinnamon Wayland 会话并启用随包扩展，支持原生快捷键配置 · [Cinnamon 指南](docs/cinnamon-experiment.md) |
 | **Hyprland 0.53.3** | 需专用插件 | 线性、FSR 1、SGSR | 未加载插件时可显式选择只读预览 · [Hyprland 指南](docs/hyprland-experiment.md) |
 | **niri 26.04** | 需独立 fork | 线性、FSR 1、SGSR | 原版暂不支持交互，可显式选择只读预览 · [niri 指南](docs/niri-experiment.md) |
-| **DDE Wayland（Treeland）** | 适配中（暂缓） | 线性、FSR 1、SGSR（实验） | 实验构建已在虚拟机验证，发行版自带版本待验收 · [Treeland 记录](docs/treeland-experiment.md) |
-| **COSMIC / Sway / Denial** | 暂不支持 | — | 显式选择只读预览（若 Portal 提供单窗流）· [阻塞原因](#cosmicsway-与-denial) |
+| **COSMIC / Sway / Denial / DDE（Treeland）** | 暂不支持 | — | 显式选择只读预览（若 Portal 提供单窗流）· [阻塞原因](#cosmicswaydenial-与-dde-waylandtreeland) |
 
 ---
 
@@ -80,7 +80,7 @@ sudo apt install ./picalens_0.3.0-1_amd64.deb
 - **外观**：在 **「设置 → 外观」** 可切换跟随系统、浅色或深色主题（即时生效并保存）。
 - **语言**：支持简体中文、English、日本語，默认跟随系统，切换后重启 PicaLens 生效。
 - **放大行为**：在 **「设置 → 放大行为」** 可配置 **静止自动隐藏光标**（1 / 2 / 3 / 5 秒）、**放大期间防止息屏**，以及 **默认截图保存目录**（设置后按时间戳自动保存，无需每次弹窗）。
-- **快捷键**：GNOME 和 Plasma 可在 **「设置」** 页直接修改全局放大快捷键；其他桌面可将自定义快捷键绑定到 `picalens toggle`，截屏可绑定 `picalens screenshot`。
+- **快捷键**：GNOME、Cinnamon 和 Plasma 可在 **「设置」** 页直接修改全局放大快捷键；其他桌面可将自定义快捷键绑定到 `picalens toggle`，截屏可绑定 `picalens screenshot`。
 
 ---
 
@@ -116,6 +116,16 @@ gnome-extensions enable picalens@love-in-idleness.github.io
   ```
   构建产物输出至 `build/deb/`。
 
+### Linux Mint 27（Cinnamon 6.8 Wayland）
+
+Linux Mint 27（Cinnamon 6.8）已提供完整 Wayland 会话。需先在登录界面（LightDM）选择 **Cinnamon (Wayland)** 会话（默认登录会话仍为 X11）：
+
+- **启用扩展**：统一 `.deb` 包会将扩展安装至 `/usr/share/cinnamon/extensions/picalens@love-in-idleness.github.io/`；首次安装后请注销重新登录，并在 **「系统设置 → 扩展」** 中启用 **PicaLens**。
+- **交互放大**：原生 Wayland 窗口（含 Wine Wayland 游戏）支持全屏交互放大、逻辑像素裁剪与静止自动隐藏光标；按 `Esc` 或全局切换快捷键恢复。XWayland 窗口若当前 Muffin 版本未提供输入坐标换算接口，请使用只读预览。
+- **全局快捷键**：可在 PicaLens **「设置」** 页直接修改（自动读写 `org.cinnamon.desktop.keybindings` 自定义快捷键并检测冲突）。
+- **GPU 滤镜**：全部 GPU 滤镜（FSR 1 / SGSR / CAS / xBRZ / CRT 等）及后处理通道可通过 Portal 只读预览使用（依赖 `xdg-desktop-portal-xapp`）。
+- 完整架构说明、手动安装与真机验证清单见 [docs/cinnamon-experiment.md](docs/cinnamon-experiment.md)。
+
 ### niri 与 Hyprland
 
 - **交互放大**：
@@ -127,19 +137,16 @@ gnome-extensions enable picalens@love-in-idleness.github.io
   - **niri**（`binds` 中）：`Mod+F8 { spawn "picalens" "toggle"; }`
   - **Hyprland（Hyprlang）**：`bind = SUPER, F8, exec, picalens toggle`（Lua 配置可将同一命令绑定到执行调度器）
 
-### DDE Wayland（Treeland）｜适配中
+### COSMIC、Sway、Denial 与 DDE Wayland（Treeland）
 
-DDE Wayland 的交互全屏仍在适配中（当前暂缓开发）。实验构建已在虚拟机中验证，发行版自带的 Treeland 仍待验收；若系统 Portal 提供窗口采集，可使用只读预览。详见 [docs/treeland-experiment.md](docs/treeland-experiment.md) 与 [Treeland 功能讨论](https://github.com/linuxdeepin/treeland/issues/1728)。
-
-### COSMIC、Sway 与 Denial
-
-在这三个原版 Wayland 会话中选择交互全屏时，PicaLens 会提示 **「当前桌面暂不支持交互放大」**。若会话的 ScreenCast Portal 提供单窗流，请显式选择只读预览（详见 [原版桌面交互复测](docs/verification.md#原版桌面交互复测)）。
+在这四个原版 Wayland 会话中选择交互全屏时，PicaLens 会提示 **「当前桌面暂不支持交互放大」**。若会话的 ScreenCast Portal 提供单窗流，请显式选择只读预览（详见 [原版桌面交互复测](docs/verification.md#原版桌面交互复测)）。
 
 | 原版 Wayland 会话 | 交互放大 | 阻塞原因 |
 | --- | --- | --- |
 | **COSMIC Epoch 1.11.0** | 暂不支持 | 可同时取得单窗流与输入权限，但单窗流缺少 EIS 定位所需的 `mapping_id` |
 | **Sway 1.12（wlr Portal 0.9.0）** | 暂不支持 | 两类窗口均可采集，但虚拟输出试验中原生 GTK 窗口未绑定临时座席 |
 | **Denial 0.6.10** | 暂不支持 | 官方包使用 wlr Portal 提供屏幕共享，缺少 RemoteDesktop 后端 |
+| **DDE Wayland（Treeland 0.12.1）** | 暂不支持 | DDE Portal 6.2.1 Wayland 后端未导出 RemoteDesktop，交互全屏暂不纳入支持范围；早期实验记录见 [docs/treeland-experiment.md](docs/treeland-experiment.md) |
 
 ---
 

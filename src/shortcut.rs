@@ -10,6 +10,11 @@ const CUSTOM_KEY: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-ke
 const CUSTOM_PATHS: &str = "custom-keybindings";
 const PICALENS_PATH: &str =
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/picalens/";
+const CINNAMON_KEYS: &str = "org.cinnamon.desktop.keybindings";
+const CINNAMON_CUSTOM_KEY: &str = "org.cinnamon.desktop.keybindings.custom-keybinding";
+const CINNAMON_CUSTOM_LIST: &str = "custom-list";
+const CINNAMON_PICALENS_ID: &str = "picalens";
+const CINNAMON_CUSTOM_PREFIX: &str = "/org/cinnamon/desktop/keybindings/custom-keybindings/";
 const PLASMA_ACTION: [&str; 4] = [
     "io.github.LoveInIdleness.PicaLens.desktop",
     "Toggle",
@@ -27,6 +32,7 @@ pub fn toggle_command() -> Result<String> {
 #[derive(Clone)]
 pub enum DesktopShortcut {
     Gnome(gio::Settings, gio::SettingsSchema),
+    Cinnamon(gio::Settings, gio::SettingsSchema),
     Plasma,
 }
 
@@ -44,6 +50,15 @@ impl DesktopShortcut {
                         custom,
                     ));
                 }
+                "x-cinnamon" | "cinnamon" => {
+                    let source = gio::SettingsSchemaSource::default()?;
+                    let keys = source.lookup(CINNAMON_KEYS, true)?;
+                    let custom = source.lookup(CINNAMON_CUSTOM_KEY, true)?;
+                    return Some(Self::Cinnamon(
+                        gio::Settings::new_full(&keys, None::<&gio::SettingsBackend>, None),
+                        custom,
+                    ));
+                }
                 "kde" | "plasma" => return Some(Self::Plasma),
                 _ => {}
             }
@@ -56,13 +71,15 @@ impl DesktopShortcut {
             Self::Gnome(parent, schema) => {
                 let path = gnome_path(parent, schema);
                 let binding = gnome_custom(schema, &path).string("binding");
-                Ok(if binding.is_empty() {
-                    None
-                } else if let Some((key, modifiers)) = gtk::accelerator_parse(binding.as_str()) {
-                    Some(gtk::accelerator_get_label(key, modifiers).into())
-                } else {
-                    Some(binding.into())
-                })
+                Ok(format_binding(binding.as_str()))
+            }
+            Self::Cinnamon(parent, schema) => {
+                let id = cinnamon_id(parent, schema);
+                let binding = cinnamon_custom(schema, &id)
+                    .strv("binding")
+                    .into_iter()
+                    .find(|value| !value.is_empty());
+                Ok(binding.and_then(|value| format_binding(value.as_str())))
             }
             Self::Plasma => {
                 let proxy = plasma_proxy().await?;
@@ -92,9 +109,27 @@ impl DesktopShortcut {
     pub async fn save(&self, chord: Option<Chord>) -> Result<()> {
         match self {
             Self::Gnome(parent, schema) => save_gnome(parent, schema, chord),
+            Self::Cinnamon(parent, schema) => save_cinnamon(parent, schema, chord),
             Self::Plasma => save_plasma(chord).await,
         }
     }
+}
+
+fn format_binding(binding: &str) -> Option<String> {
+    if binding.is_empty() {
+        None
+    } else if let Some((key, modifiers)) = gtk::accelerator_parse(binding) {
+        Some(gtk::accelerator_get_label(key, modifiers).into())
+    } else {
+        Some(binding.into())
+    }
+}
+
+fn is_picalens_toggle(command: &str) -> bool {
+    glib::shell_parse_argv(command).is_ok_and(|args| {
+        matches!(args.as_slice(), [program, action]
+            if Path::new(program).file_name().is_some_and(|name| name == "picalens") && action == "toggle")
+    })
 }
 
 fn gnome_custom(schema: &gio::SettingsSchema, path: &str) -> gio::Settings {
@@ -106,13 +141,104 @@ fn gnome_path(parent: &gio::Settings, schema: &gio::SettingsSchema) -> String {
     if paths.iter().any(|path| path == PICALENS_PATH) {
         return PICALENS_PATH.into();
     }
-    paths.iter().find(|path| {
-        let command = gnome_custom(schema, path).string("command");
-        glib::shell_parse_argv(command.as_str()).is_ok_and(|args| {
-            matches!(args.as_slice(), [program, action]
-                if Path::new(program).file_name().is_some_and(|name| name == "picalens") && action == "toggle")
+    paths
+        .iter()
+        .find(|path| is_picalens_toggle(gnome_custom(schema, path).string("command").as_str()))
+        .map_or_else(|| PICALENS_PATH.into(), ToString::to_string)
+}
+
+fn cinnamon_entry_path(id: &str) -> String {
+    format!("{CINNAMON_CUSTOM_PREFIX}{id}/")
+}
+
+fn cinnamon_custom(schema: &gio::SettingsSchema, id: &str) -> gio::Settings {
+    gio::Settings::new_full(
+        schema,
+        None::<&gio::SettingsBackend>,
+        Some(&cinnamon_entry_path(id)),
+    )
+}
+
+fn cinnamon_id(parent: &gio::Settings, schema: &gio::SettingsSchema) -> String {
+    let ids = parent.strv(CINNAMON_CUSTOM_LIST);
+    if ids.iter().any(|id| id == CINNAMON_PICALENS_ID) {
+        return CINNAMON_PICALENS_ID.into();
+    }
+    ids.iter()
+        .find(|id| is_picalens_toggle(cinnamon_custom(schema, id).string("command").as_str()))
+        .map_or_else(|| CINNAMON_PICALENS_ID.into(), ToString::to_string)
+}
+
+fn save_cinnamon(
+    parent: &gio::Settings,
+    schema: &gio::SettingsSchema,
+    chord: Option<Chord>,
+) -> Result<()> {
+    let id = cinnamon_id(parent, schema);
+    let mut ids = parent
+        .strv(CINNAMON_CUSTOM_LIST)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let is_new = !ids.contains(&id);
+    if let Some(chord) = chord
+        && cinnamon_conflict(schema, &ids, &id, chord)
+    {
+        return Err("That shortcut is already assigned in Cinnamon.".into());
+    }
+    if is_new && !parent.is_writable(CINNAMON_CUSTOM_LIST) {
+        return Err("Cinnamon's custom shortcuts are locked.".into());
+    }
+    let shortcut = cinnamon_custom(schema, &id);
+    let binding: Vec<String> = chord
+        .map(|(key, modifiers)| gtk::accelerator_name(key, modifiers).to_string())
+        .into_iter()
+        .collect();
+    shortcut.delay();
+    if shortcut.string("name").is_empty() {
+        shortcut.set_string("name", "PicaLens · Toggle magnification")?;
+    }
+    shortcut.set_string("command", &toggle_command()?)?;
+    shortcut.set_strv("binding", binding)?;
+    shortcut.apply();
+    if is_new {
+        ids.push(id);
+        parent.set_strv(CINNAMON_CUSTOM_LIST, ids)?;
+    }
+    gio::Settings::sync();
+    Ok(())
+}
+
+fn cinnamon_conflict(
+    schema: &gio::SettingsSchema,
+    ids: &[String],
+    own_id: &str,
+    chord: Chord,
+) -> bool {
+    let matches = |binding: &str| {
+        gtk::accelerator_parse(binding).is_some_and(|(key, mods)| (key.to_lower(), mods) == chord)
+    };
+    if ids
+        .iter()
+        .filter(|id| id.as_str() != own_id)
+        .any(|id| {
+            cinnamon_custom(schema, id)
+                .strv("binding")
+                .iter()
+                .any(|binding| matches(binding.as_str()))
         })
-    }).map_or_else(|| PICALENS_PATH.into(), ToString::to_string)
+    {
+        return true;
+    }
+    schema_conflict(
+        &[
+            CINNAMON_KEYS,
+            "org.cinnamon.desktop.keybindings.wm",
+            "org.cinnamon.desktop.keybindings.media-keys",
+            "org.cinnamon.muffin.keybindings",
+        ],
+        matches,
+    )
 }
 
 fn save_gnome(
@@ -168,28 +294,35 @@ fn gnome_conflict(
     {
         return true;
     }
+    schema_conflict(
+        &[
+            MEDIA_KEYS,
+            "org.gnome.desktop.wm.keybindings",
+            "org.gnome.mutter.keybindings",
+            "org.gnome.mutter.wayland.keybindings",
+            "org.gnome.shell.keybindings",
+        ],
+        matches,
+    )
+}
+
+fn schema_conflict(schemas: &[&str], matches: impl Fn(&str) -> bool) -> bool {
     let Some(source) = gio::SettingsSchemaSource::default() else {
         return false;
     };
-    [
-        MEDIA_KEYS,
-        "org.gnome.desktop.wm.keybindings",
-        "org.gnome.mutter.keybindings",
-        "org.gnome.mutter.wayland.keybindings",
-        "org.gnome.shell.keybindings",
-    ]
-    .into_iter()
-    .filter_map(|id| source.lookup(id, true))
-    .any(|schema| {
-        let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
-        schema.list_keys().iter().any(|key| {
-            let value = settings.value(key);
-            value.str().is_some_and(matches)
-                || value
-                    .get::<Vec<String>>()
-                    .is_some_and(|bindings| bindings.iter().any(|binding| matches(binding)))
+    schemas
+        .iter()
+        .filter_map(|id| source.lookup(id, true))
+        .any(|schema| {
+            let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+            schema.list_keys().iter().any(|key| {
+                let value = settings.value(key);
+                value.str().is_some_and(&matches)
+                    || value
+                        .get::<Vec<String>>()
+                        .is_some_and(|bindings| bindings.iter().any(|binding| matches(binding)))
+            })
         })
-    })
 }
 
 type QtSequence = (Vec<i32>,);
@@ -329,4 +462,21 @@ fn qt_label(code: i32) -> String {
         return "Custom shortcut".into();
     };
     gtk::accelerator_get_label(key.to_lower(), modifiers).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_picalens_toggle_commands_and_cinnamon_paths() {
+        assert!(is_picalens_toggle("/usr/bin/picalens toggle"));
+        assert!(is_picalens_toggle("picalens toggle"));
+        assert!(!is_picalens_toggle("picalens screenshot"));
+        assert!(!is_picalens_toggle("/usr/bin/other toggle"));
+        assert_eq!(
+            cinnamon_entry_path(CINNAMON_PICALENS_ID),
+            "/org/cinnamon/desktop/keybindings/custom-keybindings/picalens/"
+        );
+    }
 }

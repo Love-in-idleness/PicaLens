@@ -10,19 +10,94 @@ use crate::{
     settings::{Layout, Preset},
 };
 
-const SHELL: &str = "org.gnome.Shell";
-const PATH: &str = "/io/github/LoveInIdleness/PicaLens/Gnome";
-const INTERFACE: &str = "io.github.LoveInIdleness.PicaLens.Gnome1";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Gnome,
+    Cinnamon,
+}
+
+impl Shell {
+    fn bus_name(self) -> &'static str {
+        match self {
+            Self::Gnome => "org.gnome.Shell",
+            Self::Cinnamon => "org.Cinnamon",
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Gnome => "/io/github/LoveInIdleness/PicaLens/Gnome",
+            Self::Cinnamon => "/io/github/LoveInIdleness/PicaLens/Cinnamon",
+        }
+    }
+
+    fn interface(self) -> &'static str {
+        match self {
+            Self::Gnome => "io.github.LoveInIdleness.PicaLens.Gnome1",
+            Self::Cinnamon => "io.github.LoveInIdleness.PicaLens.Cinnamon1",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gnome => "gnome",
+            Self::Cinnamon => "cinnamon",
+        }
+    }
+
+    fn unavailable(self) -> &'static str {
+        match self {
+            Self::Gnome => "gnome_unavailable",
+            Self::Cinnamon => "cinnamon_unavailable",
+        }
+    }
+
+    fn upgrade(self) -> &'static str {
+        match self {
+            Self::Gnome => "gnome_upgrade",
+            Self::Cinnamon => "cinnamon_upgrade",
+        }
+    }
+
+    fn source_lost(self) -> &'static str {
+        match self {
+            Self::Gnome => "gnome_source_lost",
+            Self::Cinnamon => "cinnamon_source_lost",
+        }
+    }
+
+    fn choose_hint(self) -> &'static str {
+        match self {
+            Self::Gnome => "gnome_choose_hint",
+            Self::Cinnamon => "cinnamon_choose_hint",
+        }
+    }
+
+    pub fn auto_label(self) -> &'static str {
+        match self {
+            Self::Gnome => "backend_gnome_auto",
+            Self::Cinnamon => "backend_cinnamon_auto",
+        }
+    }
+
+    pub fn active_label(self) -> &'static str {
+        match self {
+            Self::Gnome => "backend_gnome",
+            Self::Cinnamon => "backend_cinnamon",
+        }
+    }
+}
 
 async fn call(
     conn: &gio::DBusConnection,
+    shell: Shell,
     method: &str,
     arguments: Option<&glib::Variant>,
 ) -> std::result::Result<glib::Variant, glib::Error> {
     conn.call_future(
-        Some(SHELL),
-        PATH,
-        INTERFACE,
+        Some(shell.bus_name()),
+        shell.path(),
+        shell.interface(),
         method,
         arguments,
         None,
@@ -32,8 +107,8 @@ async fn call(
     .await
 }
 
-pub async fn available(conn: &gio::DBusConnection, layout: Layout) -> Result<bool> {
-    match call(conn, "GetLayouts", None).await {
+pub async fn available(conn: &gio::DBusConnection, shell: Shell, layout: Layout) -> Result<bool> {
+    match call(conn, shell, "GetLayouts", None).await {
         Ok(layouts) => Ok(layouts
             .get::<(Vec<String>,)>()
             .is_some_and(|(layouts,)| layouts.iter().any(|item| item == layout.id()))),
@@ -54,8 +129,8 @@ pub async fn available(conn: &gio::DBusConnection, layout: Layout) -> Result<boo
     }
 }
 
-pub async fn active_app_id(conn: &gio::DBusConnection) -> Option<String> {
-    let reply = call(conn, "GetActiveAppId", None).await.ok()?;
+pub async fn active_app_id(conn: &gio::DBusConnection, shell: Shell) -> Option<String> {
+    let reply = call(conn, shell, "GetActiveAppId", None).await.ok()?;
     let (app,) = reply.get::<(String,)>()?;
     (!app.is_empty()).then_some(app)
 }
@@ -67,12 +142,16 @@ fn options_variant(preset: &Preset, hide_cursor_seconds: u32) -> glib::Variant {
     dict.insert("cropTop", preset.crop.top as i32);
     dict.insert("cropRight", preset.crop.right as i32);
     dict.insert("cropBottom", preset.crop.bottom as i32);
-    dict.insert("hideCursorMs", hide_cursor_seconds.saturating_mul(1000) as i32);
+    dict.insert(
+        "hideCursorMs",
+        hide_cursor_seconds.saturating_mul(1000) as i32,
+    );
     dict.end()
 }
 
 pub async fn magnify(
     conn: &gio::DBusConnection,
+    shell: Shell,
     mut stop: Stop,
     preset: &Preset,
     hide_cursor_seconds: u32,
@@ -80,13 +159,14 @@ pub async fn magnify(
     target: Target,
 ) -> Result<String> {
     let layout = preset.layout;
+    let unavailable = shell.unavailable();
     let (sender, finished) = oneshot::channel::<String>();
     let sender = Rc::new(RefCell::new(Some(sender)));
     let _finished = conn.subscribe_to_signal(
-        Some(SHELL),
-        Some(INTERFACE),
+        Some(shell.bus_name()),
+        Some(shell.interface()),
         Some("Finished"),
-        Some(PATH),
+        Some(shell.path()),
         None,
         gio::DBusSignalFlags::NONE,
         {
@@ -105,22 +185,29 @@ pub async fn magnify(
         Some("org.freedesktop.DBus"),
         Some("NameOwnerChanged"),
         Some("/org/freedesktop/DBus"),
-        Some(SHELL),
+        Some(shell.bus_name()),
         gio::DBusSignalFlags::NONE,
         move |_| {
             if let Some(sender) = sender.borrow_mut().take() {
-                let _ = sender.send("gnome_unavailable".into());
+                let _ = sender.send(unavailable.into());
             }
         },
     );
     let options = options_variant(preset, hide_cursor_seconds);
     let response = if target == Target::Active {
-        match call(conn, "StartActiveWithOptions", Some(&(options,).to_variant())).await {
+        match call(
+            conn,
+            shell,
+            "StartActiveWithOptions",
+            Some(&(options,).to_variant()),
+        )
+        .await
+        {
             Err(error) if error.matches(gio::DBusError::UnknownMethod) => {
                 if !preset.crop.is_empty() {
-                    return Err("gnome_upgrade".into());
+                    return Err(shell.upgrade().into());
                 }
-                match call(conn, "StartActive", Some(&(layout.id(),).to_variant())).await {
+                match call(conn, shell, "StartActive", Some(&(layout.id(),).to_variant())).await {
                     Err(error) if error.matches(gio::DBusError::UnknownMethod) => {
                         return Err("active_window_backend".into());
                     }
@@ -132,7 +219,7 @@ pub async fn magnify(
     } else {
         let labels = [
             ("heading", "choose_window"),
-            ("description", "gnome_choose_hint"),
+            ("description", shell.choose_hint()),
             ("untitled", "gnome_untitled_window"),
             ("cancel", "cancel"),
         ]
@@ -141,6 +228,7 @@ pub async fn magnify(
         .collect::<HashMap<_, _>>();
         match call(
             conn,
+            shell,
             "StartWithOptions",
             Some(&(options, labels.clone()).to_variant()),
         )
@@ -148,29 +236,32 @@ pub async fn magnify(
         {
             Err(error) if error.matches(gio::DBusError::UnknownMethod) => {
                 if !preset.crop.is_empty() {
-                    return Err("gnome_upgrade".into());
+                    return Err(shell.upgrade().into());
                 }
-                call(conn, "Start", Some(&(layout.id(), labels).to_variant())).await?
+                call(
+                    conn,
+                    shell,
+                    "Start",
+                    Some(&(layout.id(), labels).to_variant()),
+                )
+                .await?
             }
             result => result?,
         }
     };
-    let (error,) = response.get::<(String,)>().ok_or("gnome_unavailable")?;
+    let (error,) = response.get::<(String,)>().ok_or(unavailable)?;
     if !error.is_empty() {
         return Err(error.into());
     }
-    diagnostic!("picalens backend=gnome mode=interactive");
+    diagnostic!("picalens backend={} mode=interactive", shell.name());
     let reason = futures_util::select_biased! {
         reason = stop => {
-            call(conn, "Stop", None).await?;
+            call(conn, shell, "Stop", None).await?;
             reason.unwrap_or("application shutdown").to_owned()
         }
         reason = finished.fuse() => reason?,
     };
-    if matches!(
-        reason.as_str(),
-        "gnome_source_lost" | "gnome_unavailable" | "invalid_crop"
-    ) {
+    if reason == shell.source_lost() || reason == unavailable || reason == "invalid_crop" {
         return Err(reason.into());
     }
     Ok(reason)

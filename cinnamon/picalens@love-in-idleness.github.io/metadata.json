@@ -1,0 +1,7 @@
+{
+  "uuid": "picalens@love-in-idleness.github.io",
+  "name": "PicaLens",
+  "description": "Interactive magnification of an open Wayland window from PicaLens",
+  "cinnamon-version": ["6.8"],
+  "url": "https://github.com/Love-in-idleness/PicaLens"
+}
