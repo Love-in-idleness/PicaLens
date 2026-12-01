@@ -169,14 +169,16 @@ target/debug/picalens
 1. 分别在 **Debian 13** 和 **Ubuntu 26.10** 上运行 `bash packaging/build-kwin.sh`。
 2. 将两处生成的 `build/deb/kwin-backends/` 子目录汇总至 Debian 13 同一目录。
 3. 在 Debian 13 运行 `bash packaging/build-deb.sh`，产物与校验文件将输出到 `build/deb/`。
+   - 若仅在单机上为 GNOME / Cinnamon / Hyprland / niri 或只读预览构建本地测试包，可直接运行 `bash packaging/build-deb.sh --skip-kwin`（跳过预编译 KWin 后台检查）。
 
 完整依赖与自动化发布流程见 [.github/workflows/deb-preview.yml](.github/workflows/deb-preview.yml)。
 
 ### 技术验证与测试工具
 
-仓库内置原生 Wayland / XWayland 测试源窗及 Portal / EIS 探针，便于复现与回归测试：
+仓库内置环境诊断命令、原生 Wayland / XWayland 测试源窗及 Portal / EIS 探针，便于排查问题与回归测试：
 
 ```sh
+target/debug/picalens doctor                  # 输出桌面会话、扩展/KWin、Portal、GPU 与 Gamescope 诊断报告
 target/debug/picalens-test-window             # 启动原生 Wayland 测试源窗
 target/debug/picalens-test-window --xwayland  # 启动 XWayland 测试源窗
 target/debug/picalens-probe                   # 运行 Portal 捕获与输入探针

@@ -114,7 +114,7 @@ impl EisInput {
             .name("picalens-eis".into())
             .spawn(move || {
                 let result = run(&context, &worker_shared, &mapping_id, keyboard);
-                let mut queue = worker_shared.queue.lock().unwrap();
+                let mut queue = crate::lock_or_recover(&worker_shared.queue);
                 queue.closed = true;
                 queue.pending.clear();
                 queue.capabilities = None;
@@ -129,40 +129,36 @@ impl EisInput {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.shared.queue.lock().unwrap().capabilities.is_some()
+        crate::lock_or_recover(&self.shared.queue)
+            .capabilities
+            .is_some()
     }
 
     pub fn region_size(&self) -> Option<(u32, u32)> {
-        let caps = self.shared.queue.lock().unwrap().capabilities?;
+        let caps = crate::lock_or_recover(&self.shared.queue).capabilities?;
         Some((caps.region.width, caps.region.height))
     }
 
     pub fn supports_scroll(&self) -> bool {
-        self.shared
-            .queue
-            .lock()
-            .unwrap()
+        crate::lock_or_recover(&self.shared.queue)
             .capabilities
             .is_some_and(|caps| caps.scroll)
     }
 
     pub fn supports_keyboard(&self) -> bool {
-        self.shared
-            .queue
-            .lock()
-            .unwrap()
+        crate::lock_or_recover(&self.shared.queue)
             .capabilities
             .is_some_and(|caps| caps.keyboard)
     }
 
     pub fn take_status(&self) -> Option<String> {
-        self.shared.queue.lock().unwrap().status.take()
+        crate::lock_or_recover(&self.shared.queue).status.take()
     }
 
     /// Queues a deliberate trial atomically so a click cannot enqueue a press
     /// without its matching release when the queue is full.
     pub fn send_batch(&self, events: &[InputEvent]) -> bool {
-        let mut queue = self.shared.queue.lock().unwrap();
+        let mut queue = crate::lock_or_recover(&self.shared.queue);
         let Some(caps) = queue.capabilities else {
             return false;
         };
@@ -192,7 +188,7 @@ impl EisInput {
 
     /// Discards pending trials and clears any pressed state on the worker.
     pub fn release(&self) {
-        let mut queue = self.shared.queue.lock().unwrap();
+        let mut queue = crate::lock_or_recover(&self.shared.queue);
         if !queue.closed {
             queue.pending.clear();
             queue.pending.push_back(InputEvent::ReleaseAll);
@@ -204,7 +200,7 @@ impl EisInput {
 impl Drop for EisInput {
     fn drop(&mut self) {
         {
-            let mut queue = self.shared.queue.lock().unwrap();
+            let mut queue = crate::lock_or_recover(&self.shared.queue);
             queue.closed = true;
             queue.capabilities = None;
             queue.pending.clear();
@@ -242,7 +238,7 @@ fn handshake(context: &ei::Context, shared: &Shared) -> Result<Option<HandshakeR
     let mut handshake = EiHandshaker::new("PicaLens probe", ei::handshake::ContextType::Sender);
     let deadline = Instant::now() + SETUP_TIMEOUT;
     loop {
-        let queue = shared.queue.lock().unwrap();
+        let queue = crate::lock_or_recover(&shared.queue);
         if queue.closed {
             return Ok(None);
         }
@@ -259,7 +255,7 @@ fn handshake(context: &ei::Context, shared: &Shared) -> Result<Option<HandshakeR
             return Err("EIS handshake timed out".into());
         }
         flush(context)?;
-        let _wait = shared.wake.wait_timeout(queue, READ_INTERVAL).unwrap();
+        let _wait = crate::wait_timeout_or_recover(&shared.wake, queue, READ_INTERVAL);
     }
 }
 
@@ -558,7 +554,7 @@ fn run(
                 }
             }
 
-            let mut queue = shared.queue.lock().unwrap();
+            let mut queue = crate::lock_or_recover(&shared.queue);
             if queue.closed {
                 return Ok(());
             }
@@ -615,12 +611,12 @@ fn run(
                 }
             }
             flush(context)?;
-            let _wait = shared.wake.wait_timeout(queue, READ_INTERVAL).unwrap();
+            let _wait = crate::wait_timeout_or_recover(&shared.wake, queue, READ_INTERVAL);
         }
     })();
 
     {
-        let mut queue = shared.queue.lock().unwrap();
+        let mut queue = crate::lock_or_recover(&shared.queue);
         queue.closed = true;
         queue.capabilities = None;
         queue.pending.clear();

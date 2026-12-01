@@ -4,6 +4,24 @@ umask 022
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 repo=$PWD
+skip_kwin=0
+for arg in "$@"; do
+    case "$arg" in
+        --skip-kwin) skip_kwin=1 ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: packaging/build-deb.sh [--skip-kwin]
+Build the PicaLens Debian package. Pass --skip-kwin for local single-machine
+builds without prebuilt KWin backends.
+EOF
+            exit 0
+            ;;
+        *)
+            printf 'Unknown argument: %s\n' "$arg" >&2
+            exit 2
+            ;;
+    esac
+done
 build_dir=$(realpath -m -- "${PICALENS_BUILD_DIR:-$repo/build/deb}")
 mkdir -p -- "$build_dir"
 
@@ -18,25 +36,27 @@ trap 'rm -rf -- "$work"' EXIT
 stage=$work/picalens
 install -d "$stage/DEBIAN" "$work/debian"
 
-for target in kwin-debian13 kwin-ubuntu26.10; do
-    artifact=$build_dir/kwin-backends/$target
-    if [[ ! -s $artifact/picalens.so || ! -s $artifact/abi ]]; then
-        printf 'Missing KWin build artifacts in %s. Run packaging/build-kwin.sh on the target distribution.\n' "$artifact" >&2
-        exit 1
-    fi
-    read -r backend_arch kwin_version < "$artifact/abi"
-    if [[ $backend_arch != "$architecture" ]]; then
-        printf 'KWin backend %s has architecture %s, expected %s.\n' "$target" "$backend_arch" "$architecture" >&2
-        exit 1
-    fi
-    dpkg --validate-version "$kwin_version"
-    backend=$stage/usr/lib/picalens/kwin/backends/$kwin_version/picalens.so
-    if [[ -e $backend ]]; then
-        printf 'Duplicate KWin backend for %s.\n' "$kwin_version" >&2
-        exit 1
-    fi
-    install -Dm644 "$artifact/picalens.so" "$backend"
-done
+if (( ! skip_kwin )); then
+    for target in kwin-debian13 kwin-ubuntu26.10; do
+        artifact=$build_dir/kwin-backends/$target
+        if [[ ! -s $artifact/picalens.so || ! -s $artifact/abi ]]; then
+            printf 'Missing KWin build artifacts in %s. Run packaging/build-kwin.sh on the target distribution, or pass --skip-kwin for a local build without KWin.\n' "$artifact" >&2
+            exit 1
+        fi
+        read -r backend_arch kwin_version < "$artifact/abi"
+        if [[ $backend_arch != "$architecture" ]]; then
+            printf 'KWin backend %s has architecture %s, expected %s.\n' "$target" "$backend_arch" "$architecture" >&2
+            exit 1
+        fi
+        dpkg --validate-version "$kwin_version"
+        backend=$stage/usr/lib/picalens/kwin/backends/$kwin_version/picalens.so
+        if [[ -e $backend ]]; then
+            printf 'Duplicate KWin backend for %s.\n' "$kwin_version" >&2
+            exit 1
+        fi
+        install -Dm644 "$artifact/picalens.so" "$backend"
+    done
+fi
 
 export CARGO_TARGET_DIR="$build_dir/cargo"
 cargo build --locked --release --bin picalens --bin picalens-render

@@ -1,8 +1,8 @@
 use std::{
     ffi::OsString,
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{FileExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -13,7 +13,7 @@ use std::{
 use gtk::{gio, glib};
 
 use crate::{
-    render_worker::{FRAME_BYTES, WORKER, frame_len},
+    render_worker::{FRAME_BYTES, SharedMapping, WORKER, frame_len},
     session::Result,
     settings::Preset,
     upscale::{Pixels, ScaledFrame, Size},
@@ -34,7 +34,7 @@ impl Device {
     }
 }
 
-fn worker_path() -> PathBuf {
+pub(crate) fn worker_path() -> PathBuf {
     if let Ok(current) = std::env::current_exe()
         && let Some(dir) = current.parent()
     {
@@ -78,7 +78,7 @@ pub async fn devices() -> Result<Vec<Device>> {
 }
 
 struct Shared {
-    file: File,
+    mapping: SharedMapping,
     path: PathBuf,
 }
 
@@ -92,9 +92,18 @@ impl Shared {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        let shared = Self { file, path };
-        shared.file.set_len(2 * FRAME_BYTES as u64)?;
-        Ok(shared)
+        if let Err(error) = file.set_len(2 * FRAME_BYTES as u64) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error.into());
+        }
+        let mapping = match SharedMapping::map(&file) {
+            Ok(mapping) => mapping,
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(error);
+            }
+        };
+        Ok(Self { mapping, path })
     }
 }
 
@@ -151,13 +160,14 @@ impl Worker {
     }
 
     fn submit(&mut self, source: &Pixels, out: Size) -> Result<()> {
-        if frame_len(source.size)? != source.bytes.len() {
+        let in_len = frame_len(source.size)?;
+        if in_len != source.bytes.len() {
             return Err("render_size".into());
         }
         frame_len(out)?;
         let (w, h) = source.size;
         let (out_w, out_h) = out;
-        self.shared.file.write_all_at(&source.bytes, 0)?;
+        self.shared.mapping.input_mut(in_len)?.copy_from_slice(&source.bytes);
         let stdin = self
             .child
             .as_mut()
@@ -217,17 +227,11 @@ impl RenderUpscaler {
             Ok(line) if line == "frame" => {
                 let (source, out) = self.in_flight.take().ok_or("render_worker_failed")?;
                 if target == Some(out) {
-                    let mut bytes = vec![0; frame_len(out)?];
-                    self.worker
-                        .shared
-                        .file
-                        .read_exact_at(&mut bytes, FRAME_BYTES as u64)?;
+                    let out_len = frame_len(out)?;
+                    let bytes = glib::Bytes::from(self.worker.shared.mapping.output(out_len)?);
                     Some(ScaledFrame {
                         source,
-                        image: Pixels {
-                            size: out,
-                            bytes: glib::Bytes::from_owned(bytes),
-                        },
+                        image: Pixels { size: out, bytes },
                     })
                 } else {
                     None

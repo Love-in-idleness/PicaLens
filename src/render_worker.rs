@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, BufRead, Write},
-    os::{fd::AsRawFd, unix::fs::FileExt},
+    os::fd::AsRawFd,
     path::Path,
+    ptr::NonNull,
 };
 
 use glow::HasContext;
@@ -110,6 +111,72 @@ pub fn run() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+pub struct SharedMapping {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+// Safety: `SharedMapping` owns its process-local mmap region and requires `&mut` for mutation.
+unsafe impl Send for SharedMapping {}
+
+impl SharedMapping {
+    pub fn map(file: &File) -> Result<Self> {
+        let len = 2 * FRAME_BYTES;
+        if file.metadata()?.len() != len as u64 {
+            return Err("invalid render worker configuration".into());
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error().into());
+        }
+        let ptr = NonNull::new(ptr.cast::<u8>()).ok_or("could not map shared render buffer")?;
+        Ok(Self { ptr, len })
+    }
+
+    pub fn input_mut(&mut self, len: usize) -> Result<&mut [u8]> {
+        if len > FRAME_BYTES {
+            return Err("render_size".into());
+        }
+        Ok(unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), len) })
+    }
+
+    pub fn output(&self, len: usize) -> Result<&[u8]> {
+        if len > FRAME_BYTES {
+            return Err("render_size".into());
+        }
+        Ok(unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().add(FRAME_BYTES), len) })
+    }
+
+    pub fn split_io_mut(&mut self, in_len: usize, out_len: usize) -> Result<(&mut [u8], &mut [u8])> {
+        if in_len > FRAME_BYTES || out_len > FRAME_BYTES {
+            return Err("render_size".into());
+        }
+        unsafe {
+            let base = self.ptr.as_ptr();
+            let input = std::slice::from_raw_parts_mut(base, in_len);
+            let output = std::slice::from_raw_parts_mut(base.add(FRAME_BYTES), out_len);
+            Ok((input, output))
+        }
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = libc::munmap(self.ptr.as_ptr().cast(), self.len);
+        }
+    }
+}
+
 fn serve(
     filter: Filter,
     device: &str,
@@ -118,10 +185,12 @@ fn serve(
     flip: bool,
     options: RenderOptions,
 ) -> Result<()> {
-    let file = OpenOptions::new().read(true).write(true).open(shared)?;
-    if file.metadata()?.len() != 2 * FRAME_BYTES as u64 || !filter.uses_gpu() {
+    if !filter.uses_gpu() {
         return Err("invalid render worker configuration".into());
     }
+    let file = OpenOptions::new().read(true).write(true).open(shared)?;
+    let mut mapping = SharedMapping::map(&file)?;
+    drop(file);
     let context = render_device::Context::new(device, hint)?;
     let mut renderer = Renderer::new(context.gl(), filter, options)?;
     let mut stdin = io::stdin().lock();
@@ -138,8 +207,6 @@ fn serve(
     );
     writeln!(stdout, "ready")?;
     stdout.flush()?;
-    let mut input = Vec::new();
-    let mut output = Vec::new();
     let mut request = String::new();
     let mut control = libc::pollfd {
         fd: stdin.as_raw_fd(),
@@ -180,17 +247,16 @@ fn serve(
         };
         let source = (w, h);
         let target = (out_w, out_h);
-        input.resize(frame_len(source)?, 0);
-        output.resize(frame_len(target)?, 0);
-        file.read_exact_at(&mut input, 0)?;
+        let in_len = frame_len(source)?;
+        let out_len = frame_len(target)?;
+        let (input, output) = mapping.split_io_mut(in_len, out_len)?;
         if needs_flip {
-            flip_rows(&mut input, source.0);
+            flip_rows(input, source.0);
         }
-        renderer.render(source, target, &input, &mut output)?;
+        renderer.render(source, target, input, output)?;
         if needs_flip {
-            flip_rows(&mut output, target.0);
+            flip_rows(output, target.0);
         }
-        file.write_all_at(&output, FRAME_BYTES as u64)?;
         writeln!(stdout, "frame")?;
         stdout.flush()?;
     }
@@ -738,5 +804,43 @@ mod tests {
         let mut post_out = vec![0; frame_len(target).unwrap()];
         post.render(source, target, &pixels, &mut post_out).unwrap();
         assert_ne!(post_out, rendered[3]);
+    }
+
+    #[test]
+    fn maps_shared_frame_buffer_and_enforces_slot_bounds() {
+        let path = std::env::temp_dir().join(format!(
+            "picalens-shm-test-{}-{}.rgba",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(2 * FRAME_BYTES as u64).unwrap();
+        let mut client = SharedMapping::map(&file).unwrap();
+        let mut worker = SharedMapping::map(&file).unwrap();
+        drop(file);
+
+        let sample = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0];
+        client.input_mut(sample.len()).unwrap().copy_from_slice(&sample);
+        let (input, output) = worker.split_io_mut(sample.len(), sample.len()).unwrap();
+        assert_eq!(input, &sample);
+        for (dst, &src) in output.iter_mut().zip(input.iter()) {
+            *dst = !src;
+        }
+        let expected: Vec<u8> = sample.iter().map(|b| !b).collect();
+        assert_eq!(client.output(sample.len()).unwrap(), expected.as_slice());
+        assert!(client.input_mut(FRAME_BYTES + 1).is_err());
+        assert!(worker.split_io_mut(FRAME_BYTES + 1, 4).is_err());
+
+        drop(worker);
+        drop(client);
+        let _ = std::fs::remove_file(&path);
     }
 }

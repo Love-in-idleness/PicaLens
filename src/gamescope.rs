@@ -393,7 +393,7 @@ pub fn wait(mut child: Child) -> (io::Result<std::process::ExitStatus>, String) 
                 if n == 0 {
                     break;
                 }
-                let mut tail = tail.lock().unwrap();
+                let mut tail = crate::lock_or_recover(&tail);
                 let overflow = (tail.len() + n).saturating_sub(MAX_LOG);
                 tail.drain(..overflow);
                 tail.extend_from_slice(&chunk[..n]);
@@ -403,7 +403,7 @@ pub fn wait(mut child: Child) -> (io::Result<std::process::ExitStatus>, String) 
     }
     let status = child.wait();
     let _ = done.recv_timeout(std::time::Duration::from_millis(250));
-    let tail = String::from_utf8_lossy(&tail.lock().unwrap()).into_owned();
+    let tail = String::from_utf8_lossy(&crate::lock_or_recover(&tail)).into_owned();
     (status, tail)
 }
 

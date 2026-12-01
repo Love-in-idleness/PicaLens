@@ -44,6 +44,7 @@ pub fn run() -> std::process::ExitCode {
     match args.get(1).and_then(|arg| arg.to_str()) {
         None if args.len() == 1 => {}
         Some("toggle" | "screenshot") if args.len() == 2 => {}
+        Some("doctor") if args.len() == 2 => return crate::doctor::run(),
         flag => {
             let locale = Locale::new(Settings::load().language());
             let help = locale.text("cli_help");

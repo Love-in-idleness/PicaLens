@@ -62,7 +62,7 @@ pub struct Capture {
 impl Capture {
     pub fn take_frame(&self) -> Option<Frame> {
         let (frame, download) = {
-            let mut mailbox = self.mailbox.lock().unwrap();
+            let mut mailbox = crate::lock_or_recover(&self.mailbox);
             (mailbox.frame.take(), mailbox.download.take())
         };
         if let Some(download) = download {
@@ -73,14 +73,14 @@ impl Capture {
     }
 
     pub fn take_error(&self) -> Option<String> {
-        self.mailbox.lock().unwrap().error.take()
+        crate::lock_or_recover(&self.mailbox).error.take()
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
         {
-            let mut mailbox = self.mailbox.lock().unwrap();
+            let mut mailbox = crate::lock_or_recover(&self.mailbox);
             mailbox.stopping = true;
             mailbox.download.take();
         }
@@ -119,7 +119,7 @@ pub fn start(fd: OwnedFd, node_id: u32) -> io::Result<Capture> {
             let result = run(fd, node_id, stop_rx, &worker_mailbox, dma);
             if let Err(error) = result {
                 diagnostic!("PipeWire capture stopped: {error}");
-                let mut mailbox = worker_mailbox.lock().unwrap();
+                let mut mailbox = crate::lock_or_recover(&worker_mailbox);
                 mailbox.frame = None;
                 mailbox.error = Some(error.to_string());
             } else {
@@ -307,7 +307,7 @@ fn run_stream(
             }
             state.format = None;
             state.layout = None;
-            mailbox.lock().unwrap().frame = None;
+            crate::lock_or_recover(&mailbox).frame = None;
             let Some(pod) = pod else { return };
             match negotiated_format(pod).and_then(|format| {
                 if format.flags().bits() & sys::SPA_VIDEO_FLAG_MODIFIER_FIXATION_REQUIRED != 0 {
@@ -368,17 +368,17 @@ fn run_stream(
                     }
                     // No PipeWire memory leaves the worker or remains mapped by the UI.
                     drop(newest);
-                    mailbox.lock().unwrap().frame = Some(frame);
+                    crate::lock_or_recover(&mailbox).frame = Some(frame);
                 }
                 Err(error) if (prefer_linear || import)
                     && newest.is_dmabuf()
-                    && !mailbox.lock().unwrap().stopping => {
+                    && !crate::lock_or_recover(&mailbox).stopping => {
                     diagnostic!("Could not read DMA-BUF: {error}; retrying with shared memory");
                     retry.set(true);
                     mainloop.quit();
                 }
                 Err(error) => {
-                    if !mailbox.lock().unwrap().stopping {
+                    if !crate::lock_or_recover(&mailbox).stopping {
                         fail(error);
                     }
                 }
@@ -827,7 +827,7 @@ fn download_dmabuf(
     }
     let (ready, response) = mpsc::channel();
     {
-        let mut mailbox = mailbox.lock().unwrap();
+        let mut mailbox = crate::lock_or_recover(&mailbox);
         if mailbox.stopping {
             return Err("capture stopped".into());
         }

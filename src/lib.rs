@@ -7,6 +7,7 @@ macro_rules! diagnostic {
 }
 
 mod capture;
+mod doctor;
 mod game_page;
 mod gamescope;
 mod gnome;
@@ -26,6 +27,22 @@ mod shortcut;
 mod standalone;
 mod upscale;
 mod viewport;
+
+pub(crate) fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn wait_timeout_or_recover<'a, T>(
+    condvar: &std::sync::Condvar,
+    guard: std::sync::MutexGuard<'a, T>,
+    duration: std::time::Duration,
+) -> (std::sync::MutexGuard<'a, T>, std::sync::WaitTimeoutResult) {
+    condvar
+        .wait_timeout(guard, duration)
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub use probe::run as run_probe;
 pub use render_worker::run as run_render_worker;
