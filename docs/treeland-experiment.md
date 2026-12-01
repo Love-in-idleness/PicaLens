@@ -1,6 +1,6 @@
-# DDE Wayland（Treeland）交互适配｜进行中
+# DDE Wayland（Treeland）交互实验归档｜暂不支持
 
-> **当前状态**：DDE Wayland 的交互全屏仍在适配中，相关开发暂缓。实验构建已在虚拟机中完成验证，但发行版自带的 Treeland 仍待验收。上游进展见 [Treeland 功能讨论 #1728](https://github.com/linuxdeepin/treeland/issues/1728)。
+> **当前状态**：DDE Wayland（Treeland）交互全屏已暂不纳入支持范围，本文档仅保留早期虚拟机实验记录，后续待上游补齐标准 RemoteDesktop / EIS 等协议能力后再评估。若系统 ScreenCast Portal 提供单窗流，请显式使用只读预览。
 
 ---
 

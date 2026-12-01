@@ -1,6 +1,10 @@
 Upstream-Name: PicaLens
 Source: https://github.com/Love-in-idleness/PicaLens
 
+PicaLens is distributed under the GNU General Public License, version 3 or any
+later version (GPL-3.0-or-later). On Debian the version 3 license is available
+in /usr/share/common-licenses/GPL-3.
+
 The source files in kwin/ marked GPL-2.0-or-later are distributed under the
 GNU General Public License, version 2 or any later version. On Debian the
 version 2 license is available in /usr/share/common-licenses/GPL-2.

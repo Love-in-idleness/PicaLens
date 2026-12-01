@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-and-static-checks:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      LANG: C.UTF-8
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - name: Install build and check dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            g++ git curl ca-certificates libadwaita-1-dev \
+            libclang-dev libgtk-4-dev libpipewire-0.3-dev nodejs pkg-config python3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          curl --fail --silent --show-error --location https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.0 --no-modify-path
+          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Run Rust unit tests and build all targets
+        run: |
+          cargo test --locked
+          cargo build --locked --all-targets
+      - name: Validate JavaScript extensions, JSON manifests, and shell scripts
+        run: |
+          node --check cinnamon/picalens@love-in-idleness.github.io/extension.js
+          node --input-type=module --check < gnome/picalens@love-in-idleness.github.io/extension.js
+          for manifest in \
+            gnome/picalens@love-in-idleness.github.io/metadata.json \
+            cinnamon/picalens@love-in-idleness.github.io/metadata.json \
+            kwin/metadata.json; do
+            python3 -m json.tool "$manifest" > /dev/null
+          done
+          bash -n packaging/*.sh gnome/mutter/install-user.sh
+      - name: Check local Markdown links
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+          errors = []
+          for rel in ["README.md"] + sorted(glob.glob("docs/*.md")):
+              if os.path.basename(rel) == "PicaLens-plan.md":
+                  continue
+              with open(rel, encoding="utf-8") as f:
+                  text = f.read()
+              for m in re.finditer(r"\[[^\]]+\]\(([^)]+)\)", text):
+                  target = m.group(1)
+                  if target.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  path_part = target.split("#", 1)[0]
+                  full = os.path.normpath(os.path.join(os.path.dirname(rel), path_part))
+                  if not os.path.exists(full):
+                      errors.append(f"{rel}: broken link -> {target} ({full})")
+          if errors:
+              print("\n".join(errors))
+              sys.exit(1)
+          print("Markdown links OK")
+          PY

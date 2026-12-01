@@ -4,6 +4,7 @@
 #include "inputfilter.h"
 #include "presentation.h"
 
+#include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusContext>
@@ -11,8 +12,10 @@
 #include <QDBusServiceWatcher>
 #include <QDebug>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -173,11 +176,29 @@ public:
         }
         if (!m_pendingScreenshotPath.isEmpty() && (!m_gpu || m_gpu->hasFrame())) {
             const QString path = std::exchange(m_pendingScreenshotPath, {});
-            const QImage image = PicaLens::captureDestination(*m_presentation, target, viewport);
-            const bool saved = !image.isNull() && image.save(path, "PNG");
-            QTimer::singleShot(0, this, [this, path, saved] {
-                Q_EMIT ScreenshotSaved(path, saved);
-            });
+            QImage image = PicaLens::captureDestination(*m_presentation, target, viewport);
+            if (image.isNull()) {
+                QTimer::singleShot(0, this, [this, path] {
+                    Q_EMIT ScreenshotSaved(path, false);
+                });
+            } else {
+                m_savingScreenshot = true;
+                QPointer<PicaLensEffect> self(this);
+                QThreadPool::globalInstance()->start([self, path, image = std::move(image)]() mutable {
+                    const bool saved = image.save(path, "PNG");
+                    if (auto *app = QCoreApplication::instance()) {
+                        QMetaObject::invokeMethod(
+                            app,
+                            [self, path, saved] {
+                                if (self) {
+                                    self->m_savingScreenshot = false;
+                                    Q_EMIT self->ScreenshotSaved(path, saved);
+                                }
+                            },
+                            Qt::QueuedConnection);
+                    }
+                });
+            }
         }
 #ifdef PICALENS_KWIN_67
         repaintSoftwareCursor(target, viewport, damage);
@@ -327,7 +348,8 @@ public Q_SLOTS:
     {
         if (!calledFromDBus()
             || (!m_owner.watchedServices().contains(message().service()) && !callerIsOwner())
-            || !m_presentation || !m_firstPaint || path.isEmpty() || !m_pendingScreenshotPath.isEmpty()) {
+            || !m_presentation || !m_firstPaint || path.isEmpty()
+            || !m_pendingScreenshotPath.isEmpty() || m_savingScreenshot) {
             return false;
         }
         m_pendingScreenshotPath = path;
@@ -852,6 +874,7 @@ private:
     bool m_failedPaint = false;
     bool m_renderGrab = false;
     bool m_cursorHidden = false;
+    bool m_savingScreenshot = false;
 };
 
 KWIN_EFFECT_FACTORY_SUPPORTED_ENABLED(PicaLensEffect, "metadata.json",

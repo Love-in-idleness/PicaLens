@@ -187,3 +187,9 @@ target/debug/picalens-probe                   # 运行 Portal 捕获与输入探
 - KWin 6.7.5（DRM/OpenGL 虚拟机）：原生 Wayland 与 XWayland 的 FSR 1、SGSR、Anime4K 交互及渲染显卡选择。
 - GNOME 50.1 / 51：Portal 只读捕获、Shell 扩展原生交互及 Mutter 补丁 XWayland 交互。
 - **待验证**：GPU 滤镜在物理显卡上的实际性能与真实双 GPU 切换。详细记录见 [docs/verification.md](docs/verification.md)。
+
+---
+
+## 许可证
+
+PicaLens 采用 [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE) 协议开源；`kwin/` 插件源码采用 GPL-2.0-or-later；随附第三方着色器许可声明见 [src/shaders/LICENSES](src/shaders/LICENSES)。

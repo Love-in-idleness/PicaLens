@@ -68,8 +68,9 @@ jobs:
           curl --fail --silent --show-error --location https://sh.rustup.rs -o /tmp/rustup-init.sh
           sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.0 --no-modify-path
           printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: Build the unified package
+      - name: Run tests and build the unified package
         run: |
+          cargo test --locked
           bash packaging/build-deb.sh
           cd build/deb
           sha256sum -c SHA256SUMS
@@ -112,6 +113,9 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ./*.deb
           test ! -e /usr/bin/kwin_wayland
+          test -f /usr/share/gnome-shell/extensions/picalens@love-in-idleness.github.io/extension.js
+          test -f /usr/share/cinnamon/extensions/picalens@love-in-idleness.github.io/extension.js
+          test -f /usr/share/doc/picalens/copyright
           picalens --help
       - name: Verify automatic KWin backend selection
         run: |

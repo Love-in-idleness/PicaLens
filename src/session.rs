@@ -20,7 +20,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub type Stop = oneshot::Receiver<&'static str>;
 pub const PORTAL_CLOSED: &str = "portal session closed";
 const WINDOW_PORTAL_DESKTOPS: &[&str] = &["niri", "Hyprland", "DDE", "Deepin", "Treeland"];
-const UNSUPPORTED_INTERACTIVE_DESKTOPS: &[&str] = &["COSMIC", "Sway", "Denial"];
+const UNSUPPORTED_INTERACTIVE_DESKTOPS: &[&str] =
+    &["COSMIC", "Sway", "Denial", "DDE", "Deepin", "Treeland"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -364,10 +365,18 @@ mod tests {
 
     #[test]
     fn matches_unsupported_interactive_desktops_by_complete_name() {
-        for desktop in ["COSMIC", "sway", "Denial", "distribution:Cosmic"] {
+        for desktop in [
+            "COSMIC",
+            "sway",
+            "Denial",
+            "distribution:Cosmic",
+            "DDE",
+            "deepin:DDE",
+            "treeland",
+        ] {
             assert!(matches_desktop(desktop, UNSUPPORTED_INTERACTIVE_DESKTOPS));
         }
-        for desktop in ["", "pop:GNOME", "KDE", "niri", "Hyprland", "DDE", "NotSway"] {
+        for desktop in ["", "pop:GNOME", "KDE", "niri", "Hyprland", "NotSway", "NotDeepin"] {
             assert!(!matches_desktop(desktop, UNSUPPORTED_INTERACTIVE_DESKTOPS));
         }
     }
