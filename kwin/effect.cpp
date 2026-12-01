@@ -256,11 +256,11 @@ public Q_SLOTS:
     Q_SCRIPTABLE QStringList SupportedFilters() const
     {
         if (effects->isOpenGLCompositing()) {
-            QStringList filters{QStringLiteral("linear"), QStringLiteral("fsr"), QStringLiteral("sgsr")};
+            QStringList filters{QStringLiteral("linear"), QStringLiteral("fsr"),
+                                QStringLiteral("sgsr"), QStringLiteral("cas"),
+                                QStringLiteral("sharp-bilinear"), QStringLiteral("crt")};
             if (PicaLens::GpuPresentation::workerAvailable()) {
-                filters.append({QStringLiteral("cas"), QStringLiteral("sharp-bilinear"),
-                                QStringLiteral("xbrz"), QStringLiteral("crt"),
-                                QStringLiteral("anime4k")});
+                filters.append({QStringLiteral("xbrz"), QStringLiteral("anime4k")});
             }
             return filters;
         }

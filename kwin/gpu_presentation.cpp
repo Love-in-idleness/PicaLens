@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace PicaLens
 {
@@ -547,9 +548,11 @@ struct GpuPresentation::Pipeline {
              bool postDeband, std::function<void()> repaint)
         : filter(filter)
         , sharpness(std::clamp(sharpness, 0, 100) / 100.0f)
+        , postSharpen(postSharpen && filter != Filter::Cas)
+        , postDeband(postDeband)
     {
-        const bool needsWorker = (filter != Filter::Fsr && filter != Filter::Sgsr)
-            || !device.isEmpty() || postSharpen || postDeband;
+        const bool needsWorker = filter == Filter::Xbrz || filter == Filter::Anime4k
+            || !device.isEmpty();
         if (needsWorker) {
             worker = std::make_unique<RenderWorker>(device, sharpness, postSharpen, postDeband,
                                                     std::move(repaint));
@@ -557,10 +560,37 @@ struct GpuPresentation::Pipeline {
     }
     ~Pipeline() { if (vao) glDeleteVertexArrays(1, &vao); }
 
+    std::vector<const Program *> activePasses() const
+    {
+        std::vector<const Program *> passes;
+        passes.reserve(4);
+        passes.push_back(&upscale);
+        if (filter == Filter::Fsr) {
+            passes.push_back(&sharpen);
+        }
+        if (postSharpen) {
+            passes.push_back(&postCas);
+        }
+        if (postDeband) {
+            passes.push_back(&postDebandProgram);
+        }
+        return passes;
+    }
+
+    bool nativeReady() const
+    {
+        for (const Program *pass : activePasses()) {
+            if (!pass->id) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool initialize()
     {
         if (vao) {
-            return present.id && (worker || (upscale.id && (filter != Filter::Fsr || sharpen.id)));
+            return present.id && (worker || nativeReady());
         }
         const bool desktop = epoxy_is_desktop_gl();
         if (epoxy_gl_version() < (desktop ? 40 : 31)) {
@@ -568,17 +598,40 @@ struct GpuPresentation::Pipeline {
         }
         const QByteArray version = desktop ? "#version 400 core\n"
                                            : "#version 310 es\nprecision highp float;\nprecision highp int;\n";
-        if (!worker && filter == Filter::Fsr) {
-            const auto fsr = shaderSource("fsr1.glsl");
-            upscale.load(version, "#define FSR_EASU_F\n" + fsr + shaderSource("easu-pass.glsl"));
-            sharpen.load(version, "#define FSR_RCAS_F\n" + fsr + shaderSource("rcas-pass.glsl"));
-        } else if (!worker) {
-            upscale.load(version, shaderSource("sgsr1.glsl") + shaderSource("sgsr-pass.glsl"));
+        if (!worker) {
+            switch (filter) {
+            case Filter::Fsr: {
+                const auto fsr = shaderSource("fsr1.glsl");
+                upscale.load(version, "#define FSR_EASU_F\n" + fsr + shaderSource("easu-pass.glsl"));
+                sharpen.load(version, "#define FSR_RCAS_F\n" + fsr + shaderSource("rcas-pass.glsl"));
+                break;
+            }
+            case Filter::Sgsr:
+                upscale.load(version, shaderSource("sgsr1.glsl") + shaderSource("sgsr-pass.glsl"));
+                break;
+            case Filter::Cas:
+                upscale.load(version, shaderSource("cas.glsl"));
+                break;
+            case Filter::SharpBilinear:
+                upscale.load(version, shaderSource("sharp-bilinear.glsl"));
+                break;
+            case Filter::Crt:
+                upscale.load(version, shaderSource("crt.glsl"));
+                break;
+            default:
+                break;
+            }
+            if (postSharpen) {
+                postCas.load(version, shaderSource("cas.glsl"));
+            }
+            if (postDeband) {
+                postDebandProgram.load(version, shaderSource("deband.glsl"));
+            }
         }
         present.load(version, Present);
         glGenVertexArrays(1, &vao);
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
-        return vao && present.id && (worker || (upscale.id && (filter != Filter::Fsr || sharpen.id)));
+        return vao && present.id && (worker || nativeReady());
     }
 
     void drawPass(const Program &program, GLuint input, const Target &destination, const QSize &size)
@@ -591,8 +644,10 @@ struct GpuPresentation::Pipeline {
 
     Filter filter;
     float sharpness = 0.8f;
+    bool postSharpen = false;
+    bool postDeband = false;
     std::unique_ptr<RenderWorker> worker;
-    Program upscale, sharpen, present;
+    Program upscale, sharpen, postCas, postDebandProgram, present;
     Target source, intermediate, output;
     GLuint vao = 0;
     GLint maxTexture = 0;
@@ -671,8 +726,9 @@ bool GpuPresentation::paint(KWin::EffectWindow *window, const Presentation &pres
         p.error = p.worker ? "render_size" : "interactive_filter_unavailable";
         return false;
     }
+    const auto passes = p.worker ? std::vector<const Program *>{} : p.activePasses();
     if (!p.source.allocate(sourceSize) || !p.output.allocate(processed)
-        || (!p.worker && p.filter == Filter::Fsr && !p.intermediate.allocate(processed))) {
+        || (!p.worker && passes.size() > 1 && !p.intermediate.allocate(processed))) {
         return false;
     }
     if (p.worker && !p.worker->update(sourceSize, processed, p.filter, p.output.id())) {
@@ -705,11 +761,15 @@ bool GpuPresentation::paint(KWin::EffectWindow *window, const Presentation &pres
 
     state.prepare();
     glBindVertexArray(p.vao);
-    if (!p.worker && p.filter == Filter::Fsr) {
-        p.drawPass(p.upscale, p.source.id(), p.intermediate, processed);
-        p.drawPass(p.sharpen, p.intermediate.id(), p.output, processed);
-    } else if (!p.worker) {
-        p.drawPass(p.upscale, p.source.id(), p.output, processed);
+    if (!p.worker) {
+        bool toOutput = (passes.size() % 2 == 1);
+        GLuint inputTex = p.source.id();
+        for (const Program *pass : passes) {
+            const Target &dst = toOutput ? p.output : p.intermediate;
+            p.drawPass(*pass, inputTex, dst, processed);
+            inputTex = dst.id();
+            toOutput = !toOutput;
+        }
     }
 
     const QRectF destination(presentation.destination);

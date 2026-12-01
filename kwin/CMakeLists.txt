@@ -26,7 +26,11 @@ qt_add_resources(picalens shaders
         ../src/shaders/sgsr1.glsl
         ../src/shaders/easu-pass.glsl
         ../src/shaders/rcas-pass.glsl
-        ../src/shaders/sgsr-pass.glsl)
+        ../src/shaders/sgsr-pass.glsl
+        ../src/shaders/cas.glsl
+        ../src/shaders/sharp-bilinear.glsl
+        ../src/shaders/crt.glsl
+        ../src/shaders/deband.glsl)
 set_target_properties(picalens PROPERTIES PREFIX "")
 target_link_libraries(picalens PRIVATE KWin::kwin Qt6::DBus Qt6::Widgets)
 if(KWin_VERSION VERSION_EQUAL "6.7.5")

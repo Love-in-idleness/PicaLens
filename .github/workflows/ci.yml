@@ -69,3 +69,34 @@ jobs:
               sys.exit(1)
           print("Markdown links OK")
           PY
+
+  kwin-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:trixie
+            target: kwin-debian13
+            kwin_pin: "=4:6.3.6-1+deb13u1"
+          - image: ubuntu:26.10
+            target: kwin-ubuntu26.10
+            kwin_pin: "=4:6.7.5-0ubuntu1"
+    container: ${{ matrix.image }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      LANG: C.UTF-8
+      KWIN_PIN: ${{ matrix.kwin_pin }}
+    steps:
+      - name: Install KWin build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            g++ git ca-certificates cmake ninja-build extra-cmake-modules \
+            "kwin-dev$KWIN_PIN" "kwin-wayland$KWIN_PIN" libdrm-dev libvulkan-dev \
+            libwayland-dev libxkbcommon-dev pkg-config python3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build KWin effect plugin
+        run: bash packaging/build-kwin.sh

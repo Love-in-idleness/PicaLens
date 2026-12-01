@@ -266,3 +266,87 @@ pub async fn magnify(
     }
     Ok(reason)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GNOME_EXTENSION: &str =
+        include_str!("../gnome/picalens@love-in-idleness.github.io/extension.js");
+    const GNOME_METADATA: &str =
+        include_str!("../gnome/picalens@love-in-idleness.github.io/metadata.json");
+    const CINNAMON_EXTENSION: &str =
+        include_str!("../cinnamon/picalens@love-in-idleness.github.io/extension.js");
+    const CINNAMON_METADATA: &str =
+        include_str!("../cinnamon/picalens@love-in-idleness.github.io/metadata.json");
+
+    #[test]
+    fn gnome_and_cinnamon_extensions_match_rust_dbus_contract() {
+        let required_methods = [
+            "GetLayouts",
+            "GetActiveAppId",
+            "Start",
+            "StartActive",
+            "StartWithOptions",
+            "StartActiveWithOptions",
+            "Stop",
+        ];
+        let required_options = [
+            "layout",
+            "cropLeft",
+            "cropTop",
+            "cropRight",
+            "cropBottom",
+            "hideCursorMs",
+        ];
+
+        for (shell, source, metadata) in [
+            (Shell::Gnome, GNOME_EXTENSION, GNOME_METADATA),
+            (Shell::Cinnamon, CINNAMON_EXTENSION, CINNAMON_METADATA),
+        ] {
+            assert!(
+                metadata.contains("\"uuid\": \"picalens@love-in-idleness.github.io\""),
+                "{} metadata missing expected UUID",
+                shell.name()
+            );
+            assert!(
+                source.contains("const APP = 'io.github.LoveInIdleness.PicaLens';"),
+                "{} extension missing APP constant",
+                shell.name()
+            );
+            let expanded = source.replace("${APP}", "io.github.LoveInIdleness.PicaLens");
+            assert!(
+                expanded.contains(shell.path()),
+                "{} extension missing D-Bus path {}",
+                shell.name(),
+                shell.path()
+            );
+            assert!(
+                expanded.contains(&format!("<interface name=\"{}\">", shell.interface())),
+                "{} extension missing D-Bus interface {}",
+                shell.name(),
+                shell.interface()
+            );
+            assert!(
+                expanded.contains("<signal name=\"Finished\">"),
+                "{} extension missing Finished signal",
+                shell.name()
+            );
+            for method in required_methods {
+                let decl = format!("<method name=\"{method}\"");
+                assert!(
+                    expanded.contains(&decl),
+                    "{} extension missing D-Bus method {method}",
+                    shell.name()
+                );
+            }
+            for option in required_options {
+                assert!(
+                    expanded.contains(option),
+                    "{} extension missing option key {option}",
+                    shell.name()
+                );
+            }
+        }
+    }
+}
